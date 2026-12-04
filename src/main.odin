@@ -2,20 +2,20 @@ package pvzspeed
 
 import "core:fmt"
 import "core:strings"
+import "core:strconv"
 import win "core:sys/windows"
 import "core:time"
 import rl "vendor:raylib"
 
-// Speed presets cycled by ALT. The last one is user-editable.
-Step :: struct {
-	label: cstring,
-	speed: f64,
-}
+SPEED_KEYS :: [4]i32{'Q', 'W', 'E', 'R'}
+SPEED_LABELS :: [4]cstring{"Q", "W", "E", "R"}
 
 State :: struct {
-	steps:        [4]Step,
+	steps:        [4]f64,
+	speed_text:   [4][16]u8,
+	editing:      int,
+	invalid_speed: bool,
 	index:        int,
-	custom:       f64,
 	game:         Game,
 	status:       string,
 	connected:    bool,
@@ -69,19 +69,30 @@ measure_text :: proc(text: cstring, font_size: i32) -> i32 {
 	return i32(size.x + 0.5)
 }
 
-current_step :: proc(s: ^State) -> Step {
-	st := s.steps[s.index]
-	if s.index == len(s.steps) - 1 {
-		st.speed = s.custom
+reset_speed_text :: proc(s: ^State, index: int) {
+	s.speed_text[index] = {}
+	fmt.bprintf(s.speed_text[index][:15], "%.10g", s.steps[index])
+}
+
+finish_speed_edit :: proc(s: ^State) {
+	i := s.editing
+	value, ok := strconv.parse_f64(string(cstring(&s.speed_text[i][0])))
+	s.invalid_speed = !(ok && value >= 0.01 && value <= 100)
+	if !s.invalid_speed {
+		s.steps[i] = value
+		if i == s.index {
+			apply_current(s)
+		}
 	}
-	return st
+	reset_speed_text(s, i)
+	s.editing = -1
 }
 
 apply_current :: proc(s: ^State) {
 	if !s.connected {
 		return
 	}
-	set_speed(&s.game, current_step(s).speed)
+	set_speed(&s.game, s.steps[s.index])
 }
 
 // Read the game's own update counter so the readout reflects what the game is
@@ -207,7 +218,7 @@ typing_in_gui :: proc(edit_mode: bool) -> bool {
 	return edit_mode && rl.IsWindowFocused()
 }
 
-draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
+draw_ui :: proc(s: ^State) {
 	rl.ClearBackground(COL_BG)
 
 	// --- header ---
@@ -248,10 +259,7 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 		rl.DrawRectangleRec(rect, active ? COL_ACCENT : COL_PANEL)
 		rl.DrawRectangleLinesEx(rect, 1, active ? COL_ACCENT : COL_ACCENT_DIM)
 
-		label := st.label
-		if i == len(s.steps) - 1 {
-			label = fmt.ctprintf("%.4gx", s.custom)
-		}
+		label := fmt.ctprintf("%s %.4gx", SPEED_LABELS[i], st)
 		tw := measure_text(label, 16)
 		draw_text(
 			label,
@@ -269,20 +277,25 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 		}
 	}
 
-	// --- custom value ---
-	y += 48
-	draw_text("custom", 14, y + 6, 13, COL_MUTED)
-	box := rl.Rectangle{72, f32(y), 76, 26}
-	if rl.GuiValueBox(box, "", custom_box, 1, 100, edit_mode^) != 0 {
-		edit_mode^ = !edit_mode^
-	}
-	if f64(custom_box^) != s.custom {
-		s.custom = f64(custom_box^)
-		if s.index == len(s.steps) - 1 {
-			apply_current(s)
+	// Each editable field belongs to the button directly above it.
+	y += 42
+	mouse := rl.GetMousePosition()
+	for _, i in s.steps {
+		box := rl.Rectangle{14 + f32(i) * (bw + 6), f32(y), bw, 24}
+		inside := rl.CheckCollisionPointRec(mouse, box)
+		if inside && rl.IsMouseButtonPressed(.LEFT) && s.editing != i {
+			if s.editing >= 0 {
+				finish_speed_edit(s)
+			}
+			s.editing = i
+			s.invalid_speed = false
+		}
+		rl.GuiTextBox(box, cstring(&s.speed_text[i][0]), 16, s.editing == i)
+		if s.editing == i && (rl.IsKeyPressed(.ENTER) || (!inside && rl.IsMouseButtonPressed(.LEFT)) || !rl.IsWindowFocused()) {
+			finish_speed_edit(s)
 		}
 	}
-	draw_text("x   (1 - 100)", 156, y + 6, 13, COL_MUTED)
+	draw_text(s.invalid_speed ? "Use 0.01 to 100. Previous speed restored." : "Edit speeds below each button (0.01 to 100).", 14, y + 26, 12, s.invalid_speed ? COL_WARN : COL_MUTED)
 
 	// --- measured rate ---
 	y += 44
@@ -395,13 +408,14 @@ main :: proc() {
 	rl.GuiSetFont(ui_font)
 
 	s: State
-	s.steps = [4]Step{{"1x", 1.0}, {"2x", 2.0}, {"3x", 3.0}, {"Custom", 5.0}}
-	s.custom = 5.0
+	s.steps = {1, 2, 3, 5}
+	s.editing = -1
+	for _, i in s.steps {
+		reset_speed_text(&s, i)
+	}
 	s.status = "waiting for Plants vs. Zombies..."
 	s.next_collect = time.tick_now()
 
-	custom_box: i32 = 5
-	edit_mode := false
 
 	kw: Key_Watch
 	kw.was_down = make(map[i32]bool)
@@ -444,7 +458,7 @@ main :: proc() {
 			}
 		}
 
-		if !typing_in_gui(edit_mode) {
+		if !typing_in_gui(s.editing >= 0) {
 			// ALT, not SPACE: space pauses Plants vs. Zombies.
 			// Game focus only. Accepting our own panel's focus as well was tried
 			// and reverted: GLFW's synthetic ALT fires precisely while the panel
@@ -456,6 +470,13 @@ main :: proc() {
 				apply_current(&s)
 			}
 			if s.have_window {
+				for key, i in SPEED_KEYS {
+					if pressed(&kw, key) && focused {
+						s.index = i
+						apply_current(&s)
+						aw.dirty = true
+					}
+				}
 				if pressed(&kw, 'A') && focused {
 					s.auto_collect = !s.auto_collect
 				}
@@ -531,7 +552,7 @@ main :: proc() {
 		update_measurement(&s)
 
 		rl.BeginDrawing()
-		draw_ui(&s, &custom_box, &edit_mode)
+		draw_ui(&s)
 		rl.EndDrawing()
 
 		free_all(context.temp_allocator)
