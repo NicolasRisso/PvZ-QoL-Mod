@@ -55,7 +55,7 @@ select_shovel :: proc(info: ^Window_Info, plant_count: int) -> bool {
 	}
 	extra_width := [5]int{0, 60, 76, 112, 153}
 	center_x := 492 + extra_width[max(plant_count - 6, 0)]
-	return click_design_point(info, f32(center_x), 42)
+	return click_board_point(info, f32(center_x), 42)
 }
 
 // Read the packet's actual GameObject rectangle. Packet spacing changes as the
@@ -186,6 +186,10 @@ select_plant :: proc(g: ^Game, info: ^Window_Info, index: int) -> bool {
 	if !point_ok {
 		return false
 	}
+	return click_board_point(info, cx, cy)
+}
+
+click_board_point :: proc(info: ^Window_Info, cx, cy: f32) -> bool {
 	// On a wide fullscreen surface PvZ centers the 4:3 board. Scaling
 	// packet X across the entire client shifts the leftmost clicks furthest.
 	updated, ok := refresh_window(info.hwnd)
