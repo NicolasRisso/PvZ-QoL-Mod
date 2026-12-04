@@ -70,7 +70,7 @@ jobs:
 
       - name: Sign
         if: github.ref_protected && steps.signing.outputs.enabled == 'true'
-        uses: azure/trusted-signing-action@{"error":"InvalidInputException: GitHub path did not return readable file content: azure/trusted-signing-action/action.yml","error_code":"UNKNOWN"} # v0
+        uses: azure/trusted-signing-action@v0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
