@@ -74,16 +74,23 @@ seed_packet_point :: proc(g: ^Game, index: int) -> (x, y: f32, ok: bool) {
 		return 0, 0, false
 	}
 
-	packet := uintptr(seed_bank_ptr) + OFF_SEED_BANK_PACKETS + uintptr(index) * SEED_PACKET_STRIDE
+	bank := uintptr(seed_bank_ptr)
+	bank_x, bank_x_ok := read_i32(g, bank + OFF_OBJECT_X)
+	bank_y, bank_y_ok := read_i32(g, bank + OFF_OBJECT_Y)
+	packet := bank + OFF_SEED_BANK_PACKETS + uintptr(index) * SEED_PACKET_STRIDE
 	px, x_ok := read_i32(g, packet + OFF_OBJECT_X)
 	py, y_ok := read_i32(g, packet + OFF_OBJECT_Y)
 	width, w_ok := read_i32(g, packet + OFF_OBJECT_WIDTH)
 	height, h_ok := read_i32(g, packet + OFF_OBJECT_HEIGHT)
-	if !x_ok || !y_ok || !w_ok || !h_ok ||
+	// The game subtracts the bank origin before testing packet-local bounds.
+	packet_offset_x, offset_ok := read_i32(g, packet + 0x30)
+	if !bank_x_ok || !bank_y_ok || !offset_ok || !x_ok || !y_ok || !w_ok || !h_ok ||
 	   px < 0 || py < 0 || width <= 0 || width > 100 || height <= 0 || height > 100 {
 		return 0, 0, false
 	}
-	return f32(px) + f32(width) * 0.5, f32(py) + f32(height) * 0.5, true
+	cx := f32(bank_x) + f32(px) + f32(packet_offset_x) + f32(width) * 0.5
+	cy := f32(bank_y) + f32(py) + f32(height) * 0.5
+	return cx, cy, cx >= 0 && cx < DESIGN_W && cy >= 0 && cy < DESIGN_H
 }
 
 Window_Info :: struct {
