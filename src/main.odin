@@ -447,6 +447,7 @@ main :: proc() {
 	aw.settle_frames = 240 // ~4s at 60fps
 
 	reattach_at := time.tick_now()
+	window_check_at := reattach_at
 
 	for !rl.WindowShouldClose() {
 		// (Re)attach on a timer so the tool survives the game restarting.
@@ -458,12 +459,27 @@ main :: proc() {
 			if s.connected {
 				s.last_count = 0
 				apply_current(&s)
-				s.window, s.have_window = find_game_window(s.game.pid)
+				window_check_at = time.tick_now()
 			}
 			reattach_at = time.tick_add(time.tick_now(), 1 * time.Second)
 		}
 
 		if s.connected {
+			// Fullscreen transitions can replace the HWND while the process stays alive.
+			// Prefer the foreground window of this game, including after Alt-Tab.
+			if time.duration_seconds(time.tick_diff(window_check_at, time.tick_now())) >= 0 {
+				hwnd := win.GetForegroundWindow()
+				owner: u32
+				if hwnd != nil {
+					win.GetWindowThreadProcessId(hwnd, &owner)
+				}
+				if owner == s.game.pid && hwnd != nil {
+					s.window, s.have_window = refresh_window(hwnd)
+				} else {
+					s.window, s.have_window = find_game_window(s.game.pid)
+				}
+				window_check_at = time.tick_add(time.tick_now(), 250 * time.Millisecond)
+			}
 			// Steam GOTY 1.2.0.1096 LawnApp::mGameMode.
 			mode, mode_ok := read_i32(&s.game, s.game.object + 0x918)
 			s.zen_garden = mode_ok && mode == 43
