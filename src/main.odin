@@ -282,7 +282,7 @@ draw_ui :: proc(s: ^State) {
 	y += 42
 	mouse := rl.GetMousePosition()
 	for _, i in s.steps {
-		box := rl.Rectangle{14 + f32(i) * (bw + 6), f32(y), bw, 24}
+		box := rl.Rectangle{14 + f32(i) * (bw + 6), f32(y), bw, 28}
 		inside := rl.CheckCollisionPointRec(mouse, box)
 		if inside && rl.IsMouseButtonPressed(.LEFT) && s.editing != i {
 			if s.editing >= 0 {
@@ -291,12 +291,28 @@ draw_ui :: proc(s: ^State) {
 			s.editing = i
 			s.invalid_speed = false
 		}
-		rl.GuiTextBox(box, cstring(&s.speed_text[i][0]), 16, s.editing == i)
-		if s.editing == i && (rl.IsKeyPressed(.ENTER) || (!inside && rl.IsMouseButtonPressed(.LEFT)) || !rl.IsWindowFocused()) {
-			finish_speed_edit(s)
+		if s.editing == i {
+			done := rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER) ||
+			        (!inside && rl.IsMouseButtonPressed(.LEFT)) || !rl.IsWindowFocused()
+			if done {
+				finish_speed_edit(s)
+			} else {
+				size_property := i32(rl.GuiDefaultProperty.TEXT_SIZE)
+				previous_size := rl.GuiGetStyle(.DEFAULT, size_property)
+				rl.GuiSetStyle(.DEFAULT, size_property, 20)
+				submitted := rl.GuiTextBox(box, cstring(&s.speed_text[i][0]), 16, true)
+				rl.GuiSetStyle(.DEFAULT, size_property, previous_size)
+				if !submitted {
+					continue
+				}
+				finish_speed_edit(s)
+			}
 		}
+		rl.DrawRectangleRec(box, COL_PANEL)
+		rl.DrawRectangleLinesEx(box, 1, COL_ACCENT_DIM)
+		draw_text(cstring(&s.speed_text[i][0]), i32(box.x) + 5, y + 4, 20, COL_TEXT)
 	}
-	draw_text(s.invalid_speed ? "Use 0.01 to 100. Previous speed restored." : "Edit speeds below each button (0.01 to 100).", 14, y + 26, 12, s.invalid_speed ? COL_WARN : COL_MUTED)
+	draw_text(s.invalid_speed ? "Use 0.01 to 100. Previous speed restored." : "Edit speeds below each button (0.01 to 100).", 14, y + 30, 12, s.invalid_speed ? COL_WARN : COL_MUTED)
 
 	// --- measured rate ---
 	y += 44
