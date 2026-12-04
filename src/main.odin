@@ -466,9 +466,9 @@ main :: proc() {
 							if s.zen_garden {
 								// Nine garden positions. Both toolbar layouts contain
 								// x=45 within the first button, then advance by 70.
-								scene, ok := read_i32(&s.game, s.game.object + 0x91C)
+								scene, scene_ok := read_i32(&s.game, s.game.object + 0x91C)
 								board, board_ok := resolve_board(&s.game)
-								if focused && ok && scene == 3 && board_ok && slot < 9 {
+								if focused && scene_ok && scene == 3 && board_ok && slot < 9 {
 									paused, paused_ok := read_u32(&s.game, board + 0x17C)
 									if paused_ok && (paused & 0xFF) == 0 {
 										click_design_point(&s.window, f32(45 + 70 * slot), 42)
