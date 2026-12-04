@@ -8,20 +8,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write # required for build provenance attestation
-  attestations: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Odin
-        uses: laytan/setup-odin@v2
+        uses: laytan/setup-odin@8536d8fa450ec6f1bd9ddc84bbaaf16296c0051d # v2
         with:
-          release: latest
+          release: dev-2026-12
 
       - name: Check
         run: odin check src -vet
@@ -29,15 +29,39 @@ jobs:
       - name: Build
         run: odin build src -out:pvz-qol-mod.exe -o:speed -extra-linker-flags:"/FORCE:MULTIPLE"
 
-      # --- Code signing -------------------------------------------------------
-      # Runs only once the Azure Trusted Signing secrets exist, so forks and
-      # unsigned builds still succeed. A self-signed certificate is deliberately
-      # NOT used: Windows does not trust one, so it removes no warning at all.
+      - name: Checksum
+        shell: bash
+        run: |
+          sha256sum pvz-qol-mod.exe | tee SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pvz-qol-mod
+          path: |
+            pvz-qol-mod.exe
+            SHA256SUMS.txt
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pvz-qol-mod
+
       - name: Check for signing credentials
         id: signing
         shell: bash
+        env:
+          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         run: |
-          if [ -n "${{ secrets.AZURE_CLIENT_ID }}" ]; then
+          if [ -n "$CLIENT_ID" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -45,8 +69,8 @@ jobs:
           fi
 
       - name: Sign
-        if: steps.signing.outputs.enabled == 'true'
-        uses: azure/trusted-signing-action@v0
+        if: github.ref_protected && steps.signing.outputs.enabled == 'true'
+        uses: azure/trusted-signing-action@{"error":"InvalidInputException: GitHub path did not return readable file content: azure/trusted-signing-action/action.yml","error_code":"UNKNOWN"} # v0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -65,7 +89,7 @@ jobs:
       # confirm the released exe was produced by this workflow from this source.
       - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: pvz-qol-mod.exe
 
@@ -74,17 +98,9 @@ jobs:
         run: |
           sha256sum pvz-qol-mod.exe | tee SHA256SUMS.txt
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pvz-qol-mod
-          path: |
-            pvz-qol-mod.exe
-            SHA256SUMS.txt
-
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             pvz-qol-mod.exe
