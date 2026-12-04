@@ -186,7 +186,19 @@ select_plant :: proc(g: ^Game, info: ^Window_Info, index: int) -> bool {
 	if !point_ok {
 		return false
 	}
-	return click_design_point(info, cx, cy)
+	// On a wide fullscreen surface PvZ centers the 4:3 board. Scaling
+	// packet X across the entire client shifts the leftmost clicks furthest.
+	updated, ok := refresh_window(info.hwnd)
+	if !ok {
+		return false
+	}
+	info^ = updated
+	client_w := f64(updated.client_w)
+	client_h := f64(updated.client_h)
+	board_w := min(client_w, client_h * DESIGN_W / DESIGN_H)
+	x := (client_w - board_w) * 0.5 + f64(cx) * board_w / DESIGN_W
+	y := f64(cy) * client_h / DESIGN_H
+	return click_client_point(info, i32(x + 0.5), i32(y + 0.5))
 }
 
 // Click a point in the game's current client coordinate system without moving
