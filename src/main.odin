@@ -27,6 +27,7 @@ State :: struct {
 	last_slot:    int,
 	last_slot_ok: bool,
 	slot_flash:   f32, // fades out after a plant key is pressed
+	zen_garden:   bool,
 	plant_count:  i32, // read from the live SeedBank; locates the shovel
 	have_seed_count: bool,
 	shovel_flash: f32,
@@ -308,30 +309,19 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 	y += 68
 	rl.DrawLine(14, y, WIN_W - 14, y, COL_PANEL)
 	y += 12
-	draw_text("PLANTS", 14, y, 12, COL_MUTED)
+	draw_text(s.zen_garden ? "ZEN GARDEN" : "PLANTS", 14, y, 12, COL_MUTED)
 	y += 20
 
 	if !s.have_window {
 		draw_text("no game window", 14, y, 14, COL_WARN)
+	} else if s.zen_garden {
+		draw_text("1-9 select garden tools from left to right", 14, y, 14, COL_ACCENT)
 	} else if !s.have_seed_count {
 		draw_text("reading seed slots...", 14, y, 14, COL_MUTED)
 	} else {
-		// The live SeedBank supplies this count. The shovel sits exactly one
-		// packet pitch after the final slot.
 		draw_text(fmt.ctprintf("level has %d plants", s.plant_count), 14, y + 5, 13, COL_MUTED)
 
-		shovel_key := int(s.plant_count) + 1
-		if shovel_key <= 10 {
-			draw_text(
-				fmt.ctprintf("shovel = X or %d", shovel_key == 10 ? 0 : shovel_key),
-				190,
-				y + 5,
-				13,
-				COL_ACCENT,
-			)
-		} else {
-			draw_text("shovel = X", 190, y + 5, 13, COL_ACCENT)
-		}
+		draw_text("shovel = X", 190, y + 5, 13, COL_ACCENT)
 
 		y += 32
 		// One pip per packet, plus a shovel pip in the slot just past them.
@@ -443,6 +433,9 @@ main :: proc() {
 		}
 
 		if s.connected {
+			// Steam GOTY 1.2.0.1096 LawnApp::mGameMode.
+			mode, mode_ok := read_i32(&s.game, s.game.object + 0x918)
+			s.zen_garden = mode_ok && mode == 43
 			if count, ok := get_seed_slot_count(&s.game); ok {
 				s.plant_count = count
 				s.have_seed_count = true
@@ -470,6 +463,19 @@ main :: proc() {
 					if pressed(&kw, vk) {
 						s.next_collect = time.tick_add(time.tick_now(), COLLECT_INPUT_GRACE)
 						if slot, ok := vk_to_slot(vk); ok {
+							if s.zen_garden {
+								// Nine garden positions. Both toolbar layouts contain
+								// x=45 within the first button, then advance by 70.
+								scene, ok := read_i32(&s.game, s.game.object + 0x91C)
+								board, board_ok := resolve_board(&s.game)
+								if focused && ok && scene == 3 && board_ok && slot < 9 {
+									paused, paused_ok := read_u32(&s.game, board + 0x17C)
+									if paused_ok && (paused & 0xFF) == 0 {
+										click_design_point(&s.window, f32(45 + 70 * slot), 42)
+									}
+								}
+								continue
+							}
 							s.last_slot_ok = select_plant(&s.game, &s.window, slot)
 							s.last_slot = slot
 							if s.last_slot_ok {
@@ -478,9 +484,7 @@ main :: proc() {
 						}
 					}
 				}
-				// X picks the shovel: it sits one pitch past the last packet,
-				// so its slot index is exactly the plant count.
-				if pressed(&kw, 'X') && s.have_seed_count {
+				if pressed(&kw, 'X') && s.have_seed_count && !s.zen_garden {
 					s.next_collect = time.tick_add(time.tick_now(), COLLECT_INPUT_GRACE)
 					if select_shovel(&s.window, int(s.plant_count)) {
 						s.shovel_flash = 0.35
@@ -517,6 +521,7 @@ main :: proc() {
 			if _, ok := get_speed(&s.game); !ok {
 				detach(&s.game)
 				s.connected = false
+				s.zen_garden = false
 				s.have_window = false
 				s.have_seed_count = false
 				s.status = "lost connection, waiting..."
