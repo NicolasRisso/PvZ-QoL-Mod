@@ -8,7 +8,7 @@ import "core:time"
 import rl "vendor:raylib"
 
 SPEED_KEYS :: [4]i32{'Q', 'W', 'E', 'R'}
-SPEED_LABELS :: [4]cstring{"Q", "W", "E", "R"}
+
 
 State :: struct {
 	steps:        [4]f64,
@@ -251,6 +251,7 @@ draw_ui :: proc(s: ^State) {
 	y += 20
 
 	bw: f32 = (WIN_W - 28 - 3 * 6) / 4
+	keys := SPEED_KEYS
 	for st, i in s.steps {
 		x := f32(14) + f32(i) * (bw + 6)
 		rect := rl.Rectangle{x, f32(y), bw, 38}
@@ -259,7 +260,7 @@ draw_ui :: proc(s: ^State) {
 		rl.DrawRectangleRec(rect, active ? COL_ACCENT : COL_PANEL)
 		rl.DrawRectangleLinesEx(rect, 1, active ? COL_ACCENT : COL_ACCENT_DIM)
 
-		label := fmt.ctprintf("%s %.4gx", SPEED_LABELS[i], st)
+		label := fmt.ctprintf("%c %.4gx", rune(keys[i]), st)
 		tw := measure_text(label, 16)
 		draw_text(
 			label,
