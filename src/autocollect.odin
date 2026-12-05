@@ -91,7 +91,7 @@ auto_collect_tick :: proc(g: ^Game, info: ^Window_Info) -> int {
 		if _, still_empty := collect_board(g); !still_empty {
 			break
 		}
-		if click_design_point(info, cx, cy) {
+		if click_board_point(info, cx, cy) {
 			clicked += 1
 		}
 	}

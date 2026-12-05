@@ -20,22 +20,7 @@ import win "core:sys/windows"
 // centre changes that packet and no other (measured by pixel diff per slot).
 // ---------------------------------------------------------------------------
 
-// Seed packet geometry, measured in 800x600 client coordinates against PvZ
-// GOTY 1.2.0.1096, level 1-7, standard 6-packet seed bank.
-//
-// Measured card extents (see docs/FINDINGS.md):
-//   slot 1  x  96..142      slot 4  x 273..319
-//   slot 2  x 155..201      slot 5  x 332..378
-//   slot 3  x 214..260      slot 6  x 391..437
-//
-// Cards are ~47 wide on a 59 pixel pitch; the gap between cards belongs to the
-// preceding slot as far as hit-testing is concerned, so aiming at the centre
-// is comfortably inside.
-SEED_FIRST_CENTER_X :: 119.0
-SEED_STRIDE_X :: 59.0
-SEED_CENTER_Y :: 42.0
-
-// The layout above is authored for this logical size; everything scales from it.
+// Logical client dimensions used by the game.
 DESIGN_W :: 800.0
 DESIGN_H :: 600.0
 
@@ -62,29 +47,15 @@ get_seed_slot_count :: proc(g: ^Game) -> (count: i32, ok: bool) {
 	return n, true
 }
 
-// The shovel is not part of the seed bank, but the bank widens with each packet
-// and the shovel is anchored just past its right edge - so it lands almost
-// exactly one pitch beyond the last card.
-//
-// Verified at 6 plants: slot index 6 -> x=473, inside the shovel panel
-// (which spans x 458..533). Clicking there changes the shovel and leaves the
-// last card untouched.
-//
-// The packet count is read from the live SeedBank, so this remains correct as
-// adventure levels grant more slots and when extra slots are purchased.
-shovel_index :: proc(plant_count: int) -> int {
-	return clamp(plant_count, 0, MAX_SLOT_INDEX)
-}
-
+// The shovel panel starts at 456 plus the extra bank width. Banks with
+// eight or more packets compress their spacing (Board::GetSeedBankExtraWidth).
 select_shovel :: proc(info: ^Window_Info, plant_count: int) -> bool {
-	if !game_is_focused(info^) {
+	if plant_count < 1 || plant_count > MAX_SEED_SLOTS {
 		return false
 	}
-	if updated, ok := refresh_window(info.hwnd); ok {
-		info^ = updated
-	}
-	x, y := packet_point(info^, shovel_index(plant_count))
-	return click_client_point(info, x, y)
+	extra_width := [5]int{0, 60, 76, 112, 153}
+	center_x := 492 + extra_width[max(plant_count - 6, 0)]
+	return click_board_point(info, f32(center_x), 42)
 }
 
 // Read the packet's actual GameObject rectangle. Packet spacing changes as the
@@ -103,16 +74,23 @@ seed_packet_point :: proc(g: ^Game, index: int) -> (x, y: f32, ok: bool) {
 		return 0, 0, false
 	}
 
-	packet := uintptr(seed_bank_ptr) + OFF_SEED_BANK_PACKETS + uintptr(index) * SEED_PACKET_STRIDE
+	bank := uintptr(seed_bank_ptr)
+	bank_x, bank_x_ok := read_i32(g, bank + OFF_OBJECT_X)
+	bank_y, bank_y_ok := read_i32(g, bank + OFF_OBJECT_Y)
+	packet := bank + OFF_SEED_BANK_PACKETS + uintptr(index) * SEED_PACKET_STRIDE
 	px, x_ok := read_i32(g, packet + OFF_OBJECT_X)
 	py, y_ok := read_i32(g, packet + OFF_OBJECT_Y)
 	width, w_ok := read_i32(g, packet + OFF_OBJECT_WIDTH)
 	height, h_ok := read_i32(g, packet + OFF_OBJECT_HEIGHT)
-	if !x_ok || !y_ok || !w_ok || !h_ok ||
+	// The game subtracts the bank origin before testing packet-local bounds.
+	packet_offset_x, offset_ok := read_i32(g, packet + 0x30)
+	if !bank_x_ok || !bank_y_ok || !offset_ok || !x_ok || !y_ok || !w_ok || !h_ok ||
 	   px < 0 || py < 0 || width <= 0 || width > 100 || height <= 0 || height > 100 {
 		return 0, 0, false
 	}
-	return f32(px) + f32(width) * 0.5, f32(py) + f32(height) * 0.5, true
+	cx := f32(bank_x) + f32(px) + f32(packet_offset_x) + f32(width) * 0.5
+	cy := f32(bank_y) + f32(py) + f32(height) * 0.5
+	return cx, cy, cx >= 0 && cx < DESIGN_W && cy >= 0 && cy < DESIGN_H
 }
 
 Window_Info :: struct {
@@ -169,20 +147,6 @@ game_is_focused :: proc(info: Window_Info) -> bool {
 	return win.GetForegroundWindow() == info.hwnd
 }
 
-// Centre of packet `index` in client pixels, scaled to the current client size.
-//
-// PvZ renders a fixed 800x600 layout stretched to the client area, so a plain
-// proportional scale is correct. Both axes are scaled independently, which
-// matches a stretch; if a build were ever letterboxed instead this would need
-// a single uniform scale plus offset.
-packet_point :: proc(info: Window_Info, index: int) -> (x: i32, y: i32) {
-	sx := f64(info.client_w) / DESIGN_W
-	sy := f64(info.client_h) / DESIGN_H
-	cx := (SEED_FIRST_CENTER_X + f64(index) * SEED_STRIDE_X) * sx
-	cy := SEED_CENTER_Y * sy
-	return i32(cx + 0.5), i32(cy + 0.5)
-}
-
 @(private = "file")
 make_lparam :: proc(x, y: i32) -> win.LPARAM {
 	return win.LPARAM((u32(y) << 16) | (u32(x) & 0xFFFF))
@@ -222,7 +186,23 @@ select_plant :: proc(g: ^Game, info: ^Window_Info, index: int) -> bool {
 	if !point_ok {
 		return false
 	}
-	return click_design_point(info, cx, cy)
+	return click_board_point(info, cx, cy)
+}
+
+click_board_point :: proc(info: ^Window_Info, cx, cy: f32) -> bool {
+	// On a wide fullscreen surface PvZ centers the 4:3 board. Scaling
+	// packet X across the entire client shifts the leftmost clicks furthest.
+	updated, ok := refresh_window(info.hwnd)
+	if !ok {
+		return false
+	}
+	info^ = updated
+	client_w := f64(updated.client_w)
+	client_h := f64(updated.client_h)
+	board_w := min(client_w, client_h * DESIGN_W / DESIGN_H)
+	x := (client_w - board_w) * 0.5 + f64(cx) * board_w / DESIGN_W
+	y := f64(cy) * client_h / DESIGN_H
+	return click_client_point(info, i32(x + 0.5), i32(y + 0.5))
 }
 
 // Click a point in the game's current client coordinate system without moving
