@@ -525,7 +525,7 @@ main :: proc() {
 								if focused && scene_ok && scene == 3 && board_ok && slot < 9 {
 									paused, paused_ok := read_u32(&s.game, board + 0x17C)
 									if paused_ok && (paused & 0xFF) == 0 {
-										click_design_point(&s.window, f32(45 + 70 * slot), 42)
+										click_board_point(&s.window, f32(45 + 70 * slot), 42)
 									}
 								}
 								continue
