@@ -466,23 +466,39 @@ main :: proc() {
 
 		if s.connected {
 			// Fullscreen transitions can replace the HWND while the process stays alive.
-			// Prefer the foreground window of this game, including after Alt-Tab.
-			if time.duration_seconds(time.tick_diff(window_check_at, time.tick_now())) >= 0 {
-				hwnd := win.GetForegroundWindow()
-				owner: u32
-				if hwnd != nil {
-					win.GetWindowThreadProcessId(hwnd, &owner)
-				}
-				if owner == s.game.pid && hwnd != nil {
-					s.window, s.have_window = refresh_window(hwnd)
+			// Prefer the foreground window of this game immediately when it changes, and
+			// fall back to EnumWindows if the cached or foreground handle is invalid.
+			fg := win.GetForegroundWindow()
+			fg_owner: u32
+			if fg != nil {
+				win.GetWindowThreadProcessId(fg, &fg_owner)
+			}
+			fg_is_game := fg != nil && fg_owner == s.game.pid
+			if (fg_is_game && (!s.have_window || fg != s.window.hwnd)) ||
+			   time.duration_seconds(time.tick_diff(window_check_at, time.tick_now())) >= 0 {
+				if fg_is_game {
+					if info, ok := refresh_window(fg); ok {
+						s.window = info
+						s.have_window = true
+					} else {
+						s.window, s.have_window = find_game_window(s.game.pid)
+					}
+				} else if s.have_window {
+					if info, ok := refresh_window(s.window.hwnd); ok {
+						s.window = info
+					} else {
+						s.window, s.have_window = find_game_window(s.game.pid)
+					}
 				} else {
 					s.window, s.have_window = find_game_window(s.game.pid)
 				}
 				window_check_at = time.tick_add(time.tick_now(), 250 * time.Millisecond)
 			}
-			// Steam GOTY 1.2.0.1096 LawnApp::mGameMode.
-			mode, mode_ok := read_i32(&s.game, s.game.object + 0x918)
-			s.zen_garden = mode_ok && mode == 43
+			mode, mode_ok := read_i32(&s.game, s.game.object + OFF_GAME_MODE)
+			scene, scene_ok := read_i32(&s.game, s.game.object + OFF_GAME_SCENE)
+			_, board_ok := resolve_board(&s.game)
+			s.zen_garden = mode_ok && mode == GAME_MODE_ZEN_GARDEN &&
+			               scene_ok && scene == GAME_SCENE_PLAYING && board_ok
 			if count, ok := get_seed_slot_count(&s.game); ok {
 				s.plant_count = count
 				s.have_seed_count = true
@@ -520,11 +536,11 @@ main :: proc() {
 							if s.zen_garden {
 								// Nine garden positions. Both toolbar layouts contain
 								// x=45 within the first button, then advance by 70.
-								scene, scene_ok := read_i32(&s.game, s.game.object + 0x91C)
+								scene, scene_ok := read_i32(&s.game, s.game.object + OFF_GAME_SCENE)
 								board, board_ok := resolve_board(&s.game)
-								if focused && scene_ok && scene == 3 && board_ok && slot < 9 {
-									paused, paused_ok := read_u32(&s.game, board + 0x17C)
-									if paused_ok && (paused & 0xFF) == 0 {
+								if focused && scene_ok && scene == GAME_SCENE_PLAYING && board_ok && slot < 9 {
+									paused, paused_ok := read_u8(&s.game, board + OFF_BOARD_PAUSED)
+									if paused_ok && paused == 0 {
 										click_board_point(&s.window, f32(45 + 70 * slot), 42)
 									}
 								}

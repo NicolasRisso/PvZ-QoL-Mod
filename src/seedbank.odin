@@ -24,10 +24,8 @@ import win "core:sys/windows"
 DESIGN_W :: 800.0
 DESIGN_H :: 600.0
 
-// PvZ tops out at 10 seed slots (with Imitater), and the shovel sits one pitch
-// past the last packet - so index 10 is reachable when all 10 are in use.
+// PvZ tops out at 10 seed slots (with Imitater).
 MAX_SEED_SLOTS :: 10
-MAX_SLOT_INDEX :: 10
 
 // Read the active level's packet count directly from SeedBank. Between levels
 // there is no Board/SeedBank, so callers retain an explicit validity flag.
@@ -54,7 +52,8 @@ select_shovel :: proc(info: ^Window_Info, plant_count: int) -> bool {
 		return false
 	}
 	extra_width := [5]int{0, 60, 76, 112, 153}
-	center_x := 492 + extra_width[max(plant_count - 6, 0)]
+	idx := clamp(plant_count - 6, 0, len(extra_width) - 1)
+	center_x := 492 + extra_width[idx]
 	return click_board_point(info, f32(center_x), 42)
 }
 
@@ -83,7 +82,7 @@ seed_packet_point :: proc(g: ^Game, index: int) -> (x, y: f32, ok: bool) {
 	width, w_ok := read_i32(g, packet + OFF_OBJECT_WIDTH)
 	height, h_ok := read_i32(g, packet + OFF_OBJECT_HEIGHT)
 	// The game subtracts the bank origin before testing packet-local bounds.
-	packet_offset_x, offset_ok := read_i32(g, packet + 0x30)
+	packet_offset_x, offset_ok := read_i32(g, packet + OFF_SEED_PACKET_OFFSET_X)
 	if !bank_x_ok || !bank_y_ok || !offset_ok || !x_ok || !y_ok || !w_ok || !h_ok ||
 	   px < 0 || py < 0 || width <= 0 || width > 100 || height <= 0 || height > 100 {
 		return 0, 0, false
@@ -111,8 +110,11 @@ enum_proc :: proc "system" (hwnd: win.HWND, lparam: win.LPARAM) -> win.BOOL {
 	pid: u32
 	win.GetWindowThreadProcessId(hwnd, &pid)
 	if pid == ctx.pid && win.IsWindowVisible(hwnd) {
-		ctx.hwnd = hwnd
-		return false
+		rect: win.RECT
+		if win.GetClientRect(hwnd, &rect) && rect.right > 0 && rect.bottom > 0 {
+			ctx.hwnd = hwnd
+			return false
+		}
 	}
 	return true
 }
@@ -175,7 +177,7 @@ MK_LBUTTON :: 0x0001
 
 // Select seed packet `index` (0-based) without moving the physical cursor.
 select_plant :: proc(g: ^Game, info: ^Window_Info, index: int) -> bool {
-	if index < 0 || index > MAX_SLOT_INDEX {
+	if index < 0 || index >= MAX_SEED_SLOTS {
 		return false
 	}
 	if !game_is_focused(info^) {
@@ -190,8 +192,11 @@ select_plant :: proc(g: ^Game, info: ^Window_Info, index: int) -> bool {
 }
 
 click_board_point :: proc(info: ^Window_Info, cx, cy: f32) -> bool {
-	// On a wide fullscreen surface PvZ centers the 4:3 board. Scaling
-	// packet X across the entire client shifts the leftmost clicks furthest.
+	if !game_is_focused(info^) {
+		return false
+	}
+	// On non-4:3 surfaces PvZ centers the 4:3 board (pillarboxed or letterboxed).
+	// Scaling uniformly on both axes keeps clicks aligned on wide and tall displays.
 	updated, ok := refresh_window(info.hwnd)
 	if !ok {
 		return false
@@ -199,22 +204,16 @@ click_board_point :: proc(info: ^Window_Info, cx, cy: f32) -> bool {
 	info^ = updated
 	client_w := f64(updated.client_w)
 	client_h := f64(updated.client_h)
-	board_w := min(client_w, client_h * DESIGN_W / DESIGN_H)
-	x := (client_w - board_w) * 0.5 + f64(cx) * board_w / DESIGN_W
-	y := f64(cy) * client_h / DESIGN_H
-	return click_client_point(info, i32(x + 0.5), i32(y + 0.5))
+	scale := min(client_w / DESIGN_W, client_h / DESIGN_H)
+	board_w := DESIGN_W * scale
+	board_h := DESIGN_H * scale
+	x := (client_w - board_w) * 0.5 + f64(cx) * scale
+	y := (client_h - board_h) * 0.5 + f64(cy) * scale
+	return post_client_click(updated, i32(x + 0.5), i32(y + 0.5))
 }
 
-// Click a point in the game's current client coordinate system without moving
-// the physical cursor. Shared by packet selection and collectible pickup.
-click_client_point :: proc(info: ^Window_Info, cx, cy: i32) -> bool {
-	if !game_is_focused(info^) {
-		return false
-	}
-
-	if updated, ok := refresh_window(info.hwnd); ok {
-		info^ = updated
-	}
+@(private = "file")
+post_client_click :: proc(info: Window_Info, cx, cy: i32) -> bool {
 	if cx < 0 || cy < 0 || cx >= info.client_w || cy >= info.client_h {
 		return false
 	}
@@ -234,14 +233,17 @@ click_client_point :: proc(info: ^Window_Info, cx, cy: i32) -> bool {
 	return true
 }
 
-// Click an 800x600 design-space point, scaled to the live client size.
-click_design_point :: proc(info: ^Window_Info, x, y: f32) -> bool {
+// Click a point in the game's current client coordinate system without moving
+// the physical cursor. Shared by packet selection and collectible pickup.
+click_client_point :: proc(info: ^Window_Info, cx, cy: i32) -> bool {
+	if !game_is_focused(info^) {
+		return false
+	}
+
 	if updated, ok := refresh_window(info.hwnd); ok {
 		info^ = updated
 	}
-	cx := i32(f64(x) * f64(info.client_w) / DESIGN_W + 0.5)
-	cy := i32(f64(y) * f64(info.client_h) / DESIGN_H + 0.5)
-	return click_client_point(info, cx, cy)
+	return post_client_click(info^, cx, cy)
 }
 
 // Map a virtual-key code to a seed slot index. 1-9 -> 0-8, 0 -> 9.

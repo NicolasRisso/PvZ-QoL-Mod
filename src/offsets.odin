@@ -60,6 +60,10 @@ OFF_UPDATE_COUNT :: uintptr(0x4E4)
 // Active Board pointer in LawnApp. This GOTY build's LawnApp is 0x100 bytes
 // larger than the older 1.0.0.1051 layout commonly documented online.
 OFF_BOARD :: uintptr(0x868)
+OFF_GAME_MODE :: uintptr(0x918)        // LawnApp::mGameMode
+OFF_GAME_SCENE :: uintptr(0x91C)       // LawnApp::mGameScene
+GAME_MODE_ZEN_GARDEN :: i32(43)
+GAME_SCENE_PLAYING :: i32(3)
 
 // --- Board / DataArray<Coin> ----------------------------------------------
 
@@ -70,6 +74,7 @@ OFF_BOARD_COINS :: uintptr(0xFC)       // DataArray<Coin>::mData
 OFF_BOARD_COIN_MAX_USED :: uintptr(0x100)
 OFF_BOARD_CURSOR :: uintptr(0x150)
 OFF_BOARD_SEED_BANK :: uintptr(0x15C)
+OFF_BOARD_PAUSED :: uintptr(0x17C)     // Board::mPaused (bool/u8)
 
 COIN_STRIDE :: uintptr(0xD8)           // sizeof(Coin) + DataArray item metadata
 OFF_COIN_X :: uintptr(0x24)
@@ -88,6 +93,7 @@ CURSOR_TYPE_NORMAL :: i32(0)
 OFF_SEED_BANK_NUM_PACKETS :: uintptr(0x24)
 OFF_SEED_BANK_PACKETS :: uintptr(0x28)
 SEED_PACKET_STRIDE :: uintptr(0x50)
+OFF_SEED_PACKET_OFFSET_X :: uintptr(0x30) // SeedPacket::mOffsetX
 
 OFF_OBJECT_X :: uintptr(0x08)
 OFF_OBJECT_Y :: uintptr(0x0C)
