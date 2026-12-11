@@ -71,12 +71,17 @@ measure_text :: proc(text: cstring, font_size: i32) -> i32 {
 
 reset_speed_text :: proc(s: ^State, index: int) {
 	s.speed_text[index] = {}
-	fmt.bprintf(s.speed_text[index][:15], "%.10g", s.steps[index])
+	fmt.bprintf(s.speed_text[index][:15], "%.6g", s.steps[index])
 }
 
 finish_speed_edit :: proc(s: ^State) {
 	i := s.editing
-	value, ok := strconv.parse_f64(string(cstring(&s.speed_text[i][0])))
+	if i < 0 || i >= len(s.steps) {
+		s.editing = -1
+		return
+	}
+	raw := strings.trim_space(string(cstring(&s.speed_text[i][0])))
+	value, ok := strconv.parse_f64(raw)
 	s.invalid_speed = !(ok && value >= 0.01 && value <= 100)
 	if !s.invalid_speed {
 		s.steps[i] = value
@@ -281,41 +286,63 @@ draw_ui :: proc(s: ^State) {
 	// Each editable field belongs to the button directly above it.
 	y += 42
 	mouse := rl.GetMousePosition()
+	commit_failed_this_frame := false
 	for _, i in s.steps {
 		box := rl.Rectangle{14 + f32(i) * (bw + 6), f32(y), bw, 28}
 		inside := rl.CheckCollisionPointRec(mouse, box)
 		if inside && rl.IsMouseButtonPressed(.LEFT) && s.editing != i {
 			if s.editing >= 0 {
 				finish_speed_edit(s)
+				if s.invalid_speed {
+					commit_failed_this_frame = true
+				}
 			}
 			s.editing = i
-			s.invalid_speed = false
+			if !commit_failed_this_frame {
+				s.invalid_speed = false
+			}
 		}
 		if s.editing == i {
-			done := rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER) ||
-			        (!inside && rl.IsMouseButtonPressed(.LEFT)) || !rl.IsWindowFocused()
-			if done {
-				finish_speed_edit(s)
+			if rl.IsKeyPressed(.ESCAPE) {
+				reset_speed_text(s, i)
+				s.editing = -1
+				s.invalid_speed = false
 			} else {
-				size_property := i32(rl.GuiDefaultProperty.TEXT_SIZE)
-				previous_size := rl.GuiGetStyle(.DEFAULT, size_property)
-				rl.GuiSetStyle(.DEFAULT, size_property, 20)
-				submitted := rl.GuiTextBox(box, cstring(&s.speed_text[i][0]), 16, true)
-				rl.GuiSetStyle(.DEFAULT, size_property, previous_size)
-				if !submitted {
-					continue
+				done := rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER) ||
+				        (!inside && rl.IsMouseButtonPressed(.LEFT)) || !rl.IsWindowFocused()
+				if done {
+					finish_speed_edit(s)
+					if s.invalid_speed {
+						commit_failed_this_frame = true
+					}
+				} else {
+					size_property := i32(rl.GuiDefaultProperty.TEXT_SIZE)
+					previous_size := rl.GuiGetStyle(.DEFAULT, size_property)
+					rl.GuiSetStyle(.DEFAULT, size_property, 16)
+					rl.BeginScissorMode(i32(box.x), i32(box.y), i32(box.width), i32(box.height))
+					submitted := rl.GuiTextBox(box, cstring(&s.speed_text[i][0]), 16, true)
+					rl.EndScissorMode()
+					rl.GuiSetStyle(.DEFAULT, size_property, previous_size)
+					if !submitted {
+						continue
+					}
+					finish_speed_edit(s)
+					if s.invalid_speed {
+						commit_failed_this_frame = true
+					}
 				}
-				finish_speed_edit(s)
 			}
 		}
 		rl.DrawRectangleRec(box, COL_PANEL)
 		rl.DrawRectangleLinesEx(box, 1, COL_ACCENT_DIM)
-		draw_text(cstring(&s.speed_text[i][0]), i32(box.x) + 5, y + 4, 20, COL_TEXT)
+		rl.BeginScissorMode(i32(box.x) + 2, i32(box.y) + 1, i32(box.width) - 4, i32(box.height) - 2)
+		draw_text(cstring(&s.speed_text[i][0]), i32(box.x) + 5, y + 6, 16, COL_TEXT)
+		rl.EndScissorMode()
 	}
-	draw_text(s.invalid_speed ? "Use 0.01 to 100. Previous speed restored." : "Edit speeds below each button (0.01 to 100).", 14, y + 30, 12, s.invalid_speed ? COL_WARN : COL_MUTED)
+	draw_text(s.invalid_speed ? "Use 0.01 to 100. Previous speed restored." : "Edit speeds below each button (0.01 to 100).", 14, y + 32, 12, s.invalid_speed ? COL_WARN : COL_MUTED)
 
 	// --- measured rate ---
-	y += 44
+	y += 54
 	draw_text("MEASURED", 14, y, 12, COL_MUTED)
 	y += 20
 	if s.connected && s.measured > 0 {
@@ -336,7 +363,7 @@ draw_ui :: proc(s: ^State) {
 	}
 
 	// --- plant selection ---
-	y += 68
+	y += 60
 	rl.DrawLine(14, y, WIN_W - 14, y, COL_PANEL)
 	y += 12
 	draw_text(s.zen_garden ? "ZEN GARDEN" : "PLANTS", 14, y, 12, COL_MUTED)
