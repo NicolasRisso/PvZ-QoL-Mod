@@ -11,13 +11,14 @@ Created by [Nicolas Risso](https://github.com/NicolasRisso).
 
 ## Features
 
-- **Game-speed control** — switch between 1x, 2x, 3x, and a custom multiplier.
+- **Game-speed control** — four editable decimal speed presets (`0.01x`–`100x`, default `1x`, `2x`, `3x`, `5x`).
 - **Measured speed** — reads PvZ's own update counter to show the effective rate.
-- **Keyboard seed selection** — number keys select slots 1 through 10.
+- **Keyboard seed & Zen Garden selection** — number keys select seed slots 1–10 in levels and tools 1–9 in Zen Garden.
 - **Automatic shovel position** — reads the active SeedBank slot count from memory.
 - **Automatic collection** — collects sun, silver/gold coins, and diamonds.
 - **Safe hand detection** — collection pauses while a plant, shovel, or tool is held.
 - **Cursor-safe input** — posts clicks to PvZ without moving the physical cursor.
+- **System tray hide** — `Alt+H` hides the panel to the Windows notification area while keeping all hotkeys and automation active.
 - **Automatic reconnect** — survives game restarts and loading transitions.
 
 ## Requirements
@@ -47,18 +48,28 @@ Closing the panel restores the game to 1x speed.
 
 | Input | Action |
 |---|---|
-| `Alt` | Cycle forward: 1x → 2x → 3x → custom speed |
-| `Shift+Alt` | Cycle backward through the speed presets |
-| `1`–`9` | Select seed slots 1–9 |
+| `Q` / `W` / `E` / `R` | Select speed presets 1–4 directly (default `1x`, `2x`, `3x`, `5x`) |
+| `Alt` | Cycle forward through the 4 speed presets |
+| `Shift+Alt` | Cycle backward through the 4 speed presets |
+| `1`–`9` | Select seed slots 1–9 (or Zen Garden tools 1–9 left-to-right) |
 | `0` | Select seed slot 10 |
-| `X` | Select the shovel |
+| `X` | Select the shovel (disabled in Zen Garden) |
 | `A` | Toggle automatic sun/coin collection |
+| `Alt+H` | Hide or restore the panel to the Windows system tray (works globally) |
 
-Hotkeys act only while the PvZ window is focused. Clean Alt and Shift+Alt taps
-change speed; Alt+Tab is ignored.
+Gameplay hotkeys act only while the PvZ window is focused. Clean `Alt` and
+`Shift+Alt` taps change speed; `Alt+Tab` and `Alt+H` are ignored by the speed
+cycler.
 
-The speed presets and auto-collect toggle can also be clicked in the panel. The
-custom speed box accepts values from 1x to 100x, though 1x–4x is the practical range.
+All four speed presets and the auto-collect toggle can also be clicked in the
+panel. Each preset has an editable decimal box directly underneath it accepting
+values from `0.01` to `100` (press `Enter` or click outside to apply, or `Esc`
+to cancel an edit). Values outside `0.01`–`100` restore the previous speed.
+
+Pressing `Alt+H` (or clicking **Hide to Tray**) hides the panel to the Windows
+system tray / notification area while keeping hotkeys, speed control, and
+auto-collect running in the background. Left-click the tray icon to restore the
+window, or right-click it for **Show** and **Exit**.
 
 ## How it works
 
@@ -77,11 +88,19 @@ therefore remain synchronized.
 
 Seed keys post `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, and `WM_LBUTTONUP` directly to
 the PvZ window at the appropriate packet center. The game receives an ordinary
-click, but Windows never moves the real cursor.
+click, but Windows never moves the real cursor. Packet coordinates are computed
+from each live `SeedPacket`'s `GameObject` bounds plus `SeedPacket::mOffsetX`
+(`+0x30`), so both standard and sliding conveyor-belt packets are targeted
+accurately.
 
-The shovel sits one packet pitch after the final seed slot. The mod reads
-`SeedBank::mNumPackets` from the active Board, so its position updates automatically
-as adventure levels grant more slots or the player purchases slot upgrades.
+The shovel position follows PvZ's `Board::GetSeedBankExtraWidth` layout: the mod
+reads `SeedBank::mNumPackets` from the active Board and clicks `x = 492 + {0,
+60, 76, 112, 153}` (clamped for 6–10 slots, `y = 42`), matching the compressed
+card spacing used on 8–10 slot banks. Its position updates automatically as
+adventure levels grant more slots or the player purchases slot upgrades.
+
+In Zen Garden (`LawnApp::mGameMode == 43`), `1`–`9` click the nine garden tool
+slots from left to right while playing and unpaused, and `X` is disabled.
 
 ### Automatic collection
 
@@ -130,14 +149,17 @@ src/game.odin       Process attachment and guarded memory access
 src/offsets.odin    Supported-build addresses and field offsets
 src/seedbank.odin   Window input, seed selection, and shovel logic
 src/autocollect.odin
+src/tray.odin       Windows system tray icon, menu, and global Alt+H hotkey
 src/main.odin       Panel, hotkeys, and application loop
 ```
 
 ## Limitations
 
 - Only Steam GOTY 1.2.0.1096 is currently supported.
-- Conveyor-belt levels do not have fixed seed slots, so number-key selection is
-  not supported there.
+- On conveyor-belt levels, packet click coordinates account for
+  `SeedPacket::mOffsetX` (`+0x30`) so sliding packets can be selected by their
+  current slot index, though slot order still shifts as packets are used or
+  arrive.
 - Very high speed multipliers can make PvZ unstable or difficult to control.
 - This is intended for the original offline single-player game only.
 

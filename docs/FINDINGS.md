@@ -85,6 +85,19 @@ These are in `.data` and fixed. The object itself is heap and moves every run.
 | `+0x4E4` | `u32` | update counter, +100/sec |
 | `+0x4C8` | `f64` | `1.0`, but **no effect on speed** |
 | **`+0x4F0`** | **`f64`** | **the speed multiplier** |
+| `+0x868` | `u32` (`Board*`) | active `Board` pointer (GOTY `LawnApp` is `0x100` bytes larger than 1.0.0.1051) |
+| `+0x918` | `i32` | `LawnApp::mGameMode` (`43` = `GAME_MODE_ZEN_GARDEN`) |
+| `+0x91C` | `i32` | `LawnApp::mGameScene` (`3` = `GAME_SCENE_PLAYING`) |
+
+### Additional `Board` and `SeedPacket` offsets
+
+| Struct & Offset | Type | Meaning |
+|---|---|---|
+| `Board+0x15C` | `u32` (`SeedBank*`) | active `SeedBank` pointer |
+| `Board+0x17C` | `u8` (`bool`) | `Board::mPaused` — checked before firing Zen Garden tool clicks |
+| `SeedBank+0x24` | `i32` | `SeedBank::mNumPackets` (active slot count, 1–10) |
+| `SeedBank+0x28` | `SeedPacket[10]` | packet array (stride `0x50`) |
+| `SeedPacket+0x30` | `i32` | `SeedPacket::mOffsetX` — horizontal pixel offset for sliding/conveyor-belt packets |
 
 ### It's an f64, not an f32
 
@@ -141,9 +154,13 @@ at the fingerprint, before any write happens.
 # Seed bank geometry (plant selection)
 
 > Current implementation note: packet clicks now read each live SeedPacket's
-> GameObject rectangle from `SeedBank+0x28` (stride `0x50`). The fixed geometry
-> below remains useful for the shovel, but should not be used for packet clicks:
-> spacing changes when the bank contains more than six slots.
+> GameObject rectangle (`+0x08`, `+0x0C`, `+0x10`, `+0x14`) plus
+> `SeedPacket::mOffsetX` (`+0x30`) from `SeedBank+0x28` (stride `0x50`),
+> computing `cx = bank_x + px + mOffsetX + width * 0.5` and
+> `cy = bank_y + py + height * 0.5`. The fixed geometry below was the original
+> 6-slot calibration and should not be used for packet clicks: spacing changes
+> when the bank contains more than six slots, and conveyor-belt packets slide
+> via `mOffsetX`.
 
 Measured against level 1-7, standard 6-packet seed bank, 800x600 client.
 
@@ -218,22 +235,38 @@ Check both before concluding the approach does not work.
 
 # Shovel
 
-The shovel is not part of the seed bank, but the bank widens with each packet
-and the shovel is anchored just past its right edge - so it lands almost exactly
-**one pitch beyond the last card**. Its slot index is therefore the plant count.
+The shovel is not part of the seed bank, and banks with 8 or more packets
+compress their card spacing — so assuming a fixed pitch past the last card
+drifts on larger banks. Instead, PvZ positions the shovel panel at `x = 456`
+plus `Board::GetSeedBankExtraWidth`, which adds `{0, 60, 76, 112, 153}` pixels
+for 6–10 slots (banks with fewer than 6 slots clamp to `0`).
 
-Verified at 6 plants: index 6 -> x=473, inside the shovel panel (x 458..533).
-Clicking there changes the shovel and leaves the last card untouched.
+The shovel click center in `src/seedbank.odin` mirrors that table directly:
 
-The count is now read directly from the live SeedBank:
+```
+extra_width = {0, 60, 76, 112, 153}
+idx         = clamp(mNumPackets - 6, 0, 4)
+center_x    = 492 + extra_width[idx]
+center_y    = 42
+```
+
+| `mNumPackets` | `extra_width` | `center_x` |
+|---|---|---|
+| `<= 6` | `0` | `492` |
+| `7` | `60` | `552` |
+| `8` | `76` | `568` |
+| `9` | `112` | `604` |
+| `10` | `153` | `645` |
+
+The slot count is read directly from the live `SeedBank`:
 
 ```
 Board+0x15C -> SeedBank
 SeedBank+0x24 = mNumPackets
 ```
 
-The panel displays the detected value and X uses it as the shovel slot index,
-so no per-level configuration is required.
+The panel displays the detected value and `X` clicks the corresponding shovel
+center (disabled in Zen Garden), so no per-level configuration is required.
 
 # ALT as a hotkey: GLFW's synthetic keypress
 
