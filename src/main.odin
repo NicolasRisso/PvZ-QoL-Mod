@@ -34,6 +34,8 @@ State :: struct {
 	auto_collect: bool,
 	collect_flash: f32,
 	next_collect: time.Tick,
+	hidden:       bool,
+	want_hide:    bool,
 }
 
 WIN_W :: 360
@@ -187,8 +189,9 @@ alt_cycle_direction :: proc(aw: ^Alt_Watch, game_focused: bool) -> int {
 	}
 	if down {
 		aw.reverse = aw.reverse || shift_down
-		// Any companion key (Tab being the one that matters) disqualifies it.
-		if (u16(win.GetAsyncKeyState(win.VK_TAB)) & 0x8000) != 0 {
+		// Any companion key (Tab, or H for Alt+H tray toggle) disqualifies it.
+		if (u16(win.GetAsyncKeyState(win.VK_TAB)) & 0x8000) != 0 ||
+		   (u16(win.GetAsyncKeyState('H')) & 0x8000) != 0 {
 			aw.dirty = true
 		}
 		return 0
@@ -421,16 +424,61 @@ draw_ui :: proc(s: ^State) {
 		s.auto_collect = !s.auto_collect
 	}
 
+	// --- hide to tray ---
+	tray_rect := rl.Rectangle{14, 468, WIN_W - 28, 30}
+	tray_hover := rl.CheckCollisionPointRec(rl.GetMousePosition(), tray_rect)
+	rl.DrawRectangleRec(tray_rect, COL_PANEL)
+	rl.DrawRectangleLinesEx(tray_rect, 1, tray_hover ? COL_ACCENT : COL_ACCENT_DIM)
+	tray_label: cstring = "Hide to Tray  -  Alt+H"
+	tray_tw := measure_text(tray_label, 14)
+	draw_text(
+		tray_label,
+		i32((WIN_W - f32(tray_tw)) / 2),
+		476,
+		14,
+		tray_hover ? COL_TEXT : COL_MUTED,
+	)
+	if tray_hover && rl.IsMouseButtonPressed(.LEFT) {
+		s.want_hide = true
+	}
+
 	// --- footer ---
 	fy: i32 = WIN_H - 46
 	rl.DrawLine(14, fy - 10, WIN_W - 14, fy - 10, COL_PANEL)
-	draw_text("ALT forward   SHIFT+ALT back", 14, fy, 12, COL_MUTED)
+	draw_text("ALT forward   SHIFT+ALT back   ALT+H tray", 14, fy, 12, COL_MUTED)
 	draw_text("A collect   1-9,0 plant   X shovel", 14, fy + 16, 12, COL_MUTED)
+}
+
+hide_to_tray :: proc(s: ^State, tray: ^Tray, rl_hwnd: win.HWND) {
+	if s.hidden {
+		return
+	}
+	if s.editing >= 0 {
+		finish_speed_edit(s)
+	}
+	win.ShowWindow(rl_hwnd, win.SW_HIDE)
+	tray_add_icon(tray)
+	s.hidden = true
+}
+
+restore_from_tray :: proc(s: ^State, tray: ^Tray, aw: ^Alt_Watch, rl_hwnd: win.HWND) {
+	if !s.hidden {
+		return
+	}
+	tray_remove_icon(tray)
+	win.ShowWindow(rl_hwnd, win.SW_SHOW)
+	if win.IsIconic(rl_hwnd) {
+		win.ShowWindow(rl_hwnd, win.SW_RESTORE)
+	}
+	win.SetForegroundWindow(rl_hwnd)
+	s.hidden = false
+	aw.settle_frames = max(aw.settle_frames, 48)
 }
 
 main :: proc() {
 	rl.SetConfigFlags({.WINDOW_TOPMOST, .VSYNC_HINT})
 	rl.InitWindow(WIN_W, WIN_H, "PvZ QoL Mod")
+	rl_hwnd := win.HWND(rl.GetWindowHandle())
 	// NOTE: deliberately no rl.CloseWindow().
 	//
 	// raylib and user32 both export a symbol named CloseWindow. We link with
@@ -473,10 +521,41 @@ main :: proc() {
 	// thing that reliably covers it.
 	aw.settle_frames = 240 // ~4s at 60fps
 
+	tray: Tray
+	tray_init(&tray)
+	defer tray_destroy(&tray)
+
 	reattach_at := time.tick_now()
 	window_check_at := reattach_at
 
-	for !rl.WindowShouldClose() {
+	for !rl.WindowShouldClose() && !tray.want_exit {
+		tray_poll(&tray)
+		if !tray.hotkey_registered {
+			h_pressed := pressed(&kw, 'H')
+			alt_down := (u16(win.GetAsyncKeyState(win.VK_MENU)) & 0x8000) != 0
+			ctrl_down := (u16(win.GetAsyncKeyState(win.VK_CONTROL)) & 0x8000) != 0
+			shift_down := (u16(win.GetAsyncKeyState(win.VK_SHIFT)) & 0x8000) != 0
+			if h_pressed && alt_down && !ctrl_down && !shift_down {
+				tray.want_toggle = true
+			}
+		}
+		if tray.want_toggle {
+			tray.want_toggle = false
+			aw.dirty = true
+			if s.hidden {
+				restore_from_tray(&s, &tray, &aw, rl_hwnd)
+			} else {
+				hide_to_tray(&s, &tray, rl_hwnd)
+			}
+		}
+		if tray.want_restore {
+			tray.want_restore = false
+			restore_from_tray(&s, &tray, &aw, rl_hwnd)
+		}
+		if s.want_hide {
+			s.want_hide = false
+			hide_to_tray(&s, &tray, rl_hwnd)
+		}
 		// (Re)attach on a timer so the tool survives the game restarting.
 		if !s.connected &&
 			time.duration_seconds(time.tick_diff(reattach_at, time.tick_now())) >= 0 {
@@ -539,7 +618,7 @@ main :: proc() {
 			// Game focus only. Accepting our own panel's focus as well was tried
 			// and reverted: GLFW's synthetic ALT fires precisely while the panel
 			// is taking focus, so that reopened the spurious-cycle bug.
-			alt_note_focus(&aw, bool(rl.IsWindowFocused()))
+			alt_note_focus(&aw, !s.hidden && bool(rl.IsWindowFocused()))
 			focused := s.have_window && game_is_focused(s.window)
 			if direction := alt_cycle_direction(&aw, focused); direction != 0 {
 				s.index = (s.index + direction + len(s.steps)) % len(s.steps)
@@ -603,16 +682,6 @@ main :: proc() {
 			s.next_collect = time.tick_add(now, 50 * time.Millisecond)
 		}
 
-		if s.slot_flash > 0 {
-			s.slot_flash -= rl.GetFrameTime()
-		}
-		if s.shovel_flash > 0 {
-			s.shovel_flash -= rl.GetFrameTime()
-		}
-		if s.collect_flash > 0 {
-			s.collect_flash -= rl.GetFrameTime()
-		}
-
 		// Detect the game going away.
 		if s.connected {
 			if _, ok := get_speed(&s.game); !ok {
@@ -625,11 +694,25 @@ main :: proc() {
 			}
 		}
 
-		update_measurement(&s)
+		if s.hidden {
+			time.sleep(16 * time.Millisecond)
+		} else {
+			if s.slot_flash > 0 {
+				s.slot_flash -= rl.GetFrameTime()
+			}
+			if s.shovel_flash > 0 {
+				s.shovel_flash -= rl.GetFrameTime()
+			}
+			if s.collect_flash > 0 {
+				s.collect_flash -= rl.GetFrameTime()
+			}
 
-		rl.BeginDrawing()
-		draw_ui(&s)
-		rl.EndDrawing()
+			update_measurement(&s)
+
+			rl.BeginDrawing()
+			draw_ui(&s)
+			rl.EndDrawing()
+		}
 
 		free_all(context.temp_allocator)
 	}
