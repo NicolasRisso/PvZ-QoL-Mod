@@ -2,20 +2,20 @@ package pvzspeed
 
 import "core:fmt"
 import "core:strings"
+import "core:strconv"
 import win "core:sys/windows"
 import "core:time"
 import rl "vendor:raylib"
 
-// Speed presets cycled by ALT. The last one is user-editable.
-Step :: struct {
-	label: cstring,
-	speed: f64,
-}
+SPEED_KEYS :: [4]i32{'Q', 'W', 'E', 'R'}
+
 
 State :: struct {
-	steps:        [4]Step,
+	steps:        [4]f64,
+	speed_text:   [4][16]u8,
+	editing:      int,
+	invalid_speed: bool,
 	index:        int,
-	custom:       f64,
 	game:         Game,
 	status:       string,
 	connected:    bool,
@@ -27,6 +27,7 @@ State :: struct {
 	last_slot:    int,
 	last_slot_ok: bool,
 	slot_flash:   f32, // fades out after a plant key is pressed
+	zen_garden:   bool,
 	plant_count:  i32, // read from the live SeedBank; locates the shovel
 	have_seed_count: bool,
 	shovel_flash: f32,
@@ -68,19 +69,30 @@ measure_text :: proc(text: cstring, font_size: i32) -> i32 {
 	return i32(size.x + 0.5)
 }
 
-current_step :: proc(s: ^State) -> Step {
-	st := s.steps[s.index]
-	if s.index == len(s.steps) - 1 {
-		st.speed = s.custom
+reset_speed_text :: proc(s: ^State, index: int) {
+	s.speed_text[index] = {}
+	fmt.bprintf(s.speed_text[index][:15], "%.10g", s.steps[index])
+}
+
+finish_speed_edit :: proc(s: ^State) {
+	i := s.editing
+	value, ok := strconv.parse_f64(string(cstring(&s.speed_text[i][0])))
+	s.invalid_speed = !(ok && value >= 0.01 && value <= 100)
+	if !s.invalid_speed {
+		s.steps[i] = value
+		if i == s.index {
+			apply_current(s)
+		}
 	}
-	return st
+	reset_speed_text(s, i)
+	s.editing = -1
 }
 
 apply_current :: proc(s: ^State) {
 	if !s.connected {
 		return
 	}
-	set_speed(&s.game, current_step(s).speed)
+	set_speed(&s.game, s.steps[s.index])
 }
 
 // Read the game's own update counter so the readout reflects what the game is
@@ -206,7 +218,7 @@ typing_in_gui :: proc(edit_mode: bool) -> bool {
 	return edit_mode && rl.IsWindowFocused()
 }
 
-draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
+draw_ui :: proc(s: ^State) {
 	rl.ClearBackground(COL_BG)
 
 	// --- header ---
@@ -239,6 +251,7 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 	y += 20
 
 	bw: f32 = (WIN_W - 28 - 3 * 6) / 4
+	keys := SPEED_KEYS
 	for st, i in s.steps {
 		x := f32(14) + f32(i) * (bw + 6)
 		rect := rl.Rectangle{x, f32(y), bw, 38}
@@ -247,10 +260,7 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 		rl.DrawRectangleRec(rect, active ? COL_ACCENT : COL_PANEL)
 		rl.DrawRectangleLinesEx(rect, 1, active ? COL_ACCENT : COL_ACCENT_DIM)
 
-		label := st.label
-		if i == len(s.steps) - 1 {
-			label = fmt.ctprintf("%.4gx", s.custom)
-		}
+		label := fmt.ctprintf("%c %.4gx", rune(keys[i]), st)
 		tw := measure_text(label, 16)
 		draw_text(
 			label,
@@ -268,20 +278,41 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 		}
 	}
 
-	// --- custom value ---
-	y += 48
-	draw_text("custom", 14, y + 6, 13, COL_MUTED)
-	box := rl.Rectangle{72, f32(y), 76, 26}
-	if rl.GuiValueBox(box, "", custom_box, 1, 100, edit_mode^) != 0 {
-		edit_mode^ = !edit_mode^
-	}
-	if f64(custom_box^) != s.custom {
-		s.custom = f64(custom_box^)
-		if s.index == len(s.steps) - 1 {
-			apply_current(s)
+	// Each editable field belongs to the button directly above it.
+	y += 42
+	mouse := rl.GetMousePosition()
+	for _, i in s.steps {
+		box := rl.Rectangle{14 + f32(i) * (bw + 6), f32(y), bw, 28}
+		inside := rl.CheckCollisionPointRec(mouse, box)
+		if inside && rl.IsMouseButtonPressed(.LEFT) && s.editing != i {
+			if s.editing >= 0 {
+				finish_speed_edit(s)
+			}
+			s.editing = i
+			s.invalid_speed = false
 		}
+		if s.editing == i {
+			done := rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER) ||
+			        (!inside && rl.IsMouseButtonPressed(.LEFT)) || !rl.IsWindowFocused()
+			if done {
+				finish_speed_edit(s)
+			} else {
+				size_property := i32(rl.GuiDefaultProperty.TEXT_SIZE)
+				previous_size := rl.GuiGetStyle(.DEFAULT, size_property)
+				rl.GuiSetStyle(.DEFAULT, size_property, 20)
+				submitted := rl.GuiTextBox(box, cstring(&s.speed_text[i][0]), 16, true)
+				rl.GuiSetStyle(.DEFAULT, size_property, previous_size)
+				if !submitted {
+					continue
+				}
+				finish_speed_edit(s)
+			}
+		}
+		rl.DrawRectangleRec(box, COL_PANEL)
+		rl.DrawRectangleLinesEx(box, 1, COL_ACCENT_DIM)
+		draw_text(cstring(&s.speed_text[i][0]), i32(box.x) + 5, y + 4, 20, COL_TEXT)
 	}
-	draw_text("x   (1 - 100)", 156, y + 6, 13, COL_MUTED)
+	draw_text(s.invalid_speed ? "Use 0.01 to 100. Previous speed restored." : "Edit speeds below each button (0.01 to 100).", 14, y + 30, 12, s.invalid_speed ? COL_WARN : COL_MUTED)
 
 	// --- measured rate ---
 	y += 44
@@ -308,30 +339,19 @@ draw_ui :: proc(s: ^State, custom_box: ^i32, edit_mode: ^bool) {
 	y += 68
 	rl.DrawLine(14, y, WIN_W - 14, y, COL_PANEL)
 	y += 12
-	draw_text("PLANTS", 14, y, 12, COL_MUTED)
+	draw_text(s.zen_garden ? "ZEN GARDEN" : "PLANTS", 14, y, 12, COL_MUTED)
 	y += 20
 
 	if !s.have_window {
 		draw_text("no game window", 14, y, 14, COL_WARN)
+	} else if s.zen_garden {
+		draw_text("1-9 select garden tools from left to right", 14, y, 14, COL_ACCENT)
 	} else if !s.have_seed_count {
 		draw_text("reading seed slots...", 14, y, 14, COL_MUTED)
 	} else {
-		// The live SeedBank supplies this count. The shovel sits exactly one
-		// packet pitch after the final slot.
 		draw_text(fmt.ctprintf("level has %d plants", s.plant_count), 14, y + 5, 13, COL_MUTED)
 
-		shovel_key := int(s.plant_count) + 1
-		if shovel_key <= 10 {
-			draw_text(
-				fmt.ctprintf("shovel = X or %d", shovel_key == 10 ? 0 : shovel_key),
-				190,
-				y + 5,
-				13,
-				COL_ACCENT,
-			)
-		} else {
-			draw_text("shovel = X", 190, y + 5, 13, COL_ACCENT)
-		}
+		draw_text("shovel = X", 190, y + 5, 13, COL_ACCENT)
 
 		y += 32
 		// One pip per packet, plus a shovel pip in the slot just past them.
@@ -405,13 +425,14 @@ main :: proc() {
 	rl.GuiSetFont(ui_font)
 
 	s: State
-	s.steps = [4]Step{{"1x", 1.0}, {"2x", 2.0}, {"3x", 3.0}, {"Custom", 5.0}}
-	s.custom = 5.0
+	s.steps = {1, 2, 3, 5}
+	s.editing = -1
+	for _, i in s.steps {
+		reset_speed_text(&s, i)
+	}
 	s.status = "waiting for Plants vs. Zombies..."
 	s.next_collect = time.tick_now()
 
-	custom_box: i32 = 5
-	edit_mode := false
 
 	kw: Key_Watch
 	kw.was_down = make(map[i32]bool)
@@ -426,6 +447,7 @@ main :: proc() {
 	aw.settle_frames = 240 // ~4s at 60fps
 
 	reattach_at := time.tick_now()
+	window_check_at := reattach_at
 
 	for !rl.WindowShouldClose() {
 		// (Re)attach on a timer so the tool survives the game restarting.
@@ -437,12 +459,30 @@ main :: proc() {
 			if s.connected {
 				s.last_count = 0
 				apply_current(&s)
-				s.window, s.have_window = find_game_window(s.game.pid)
+				window_check_at = time.tick_now()
 			}
 			reattach_at = time.tick_add(time.tick_now(), 1 * time.Second)
 		}
 
 		if s.connected {
+			// Fullscreen transitions can replace the HWND while the process stays alive.
+			// Prefer the foreground window of this game, including after Alt-Tab.
+			if time.duration_seconds(time.tick_diff(window_check_at, time.tick_now())) >= 0 {
+				hwnd := win.GetForegroundWindow()
+				owner: u32
+				if hwnd != nil {
+					win.GetWindowThreadProcessId(hwnd, &owner)
+				}
+				if owner == s.game.pid && hwnd != nil {
+					s.window, s.have_window = refresh_window(hwnd)
+				} else {
+					s.window, s.have_window = find_game_window(s.game.pid)
+				}
+				window_check_at = time.tick_add(time.tick_now(), 250 * time.Millisecond)
+			}
+			// Steam GOTY 1.2.0.1096 LawnApp::mGameMode.
+			mode, mode_ok := read_i32(&s.game, s.game.object + 0x918)
+			s.zen_garden = mode_ok && mode == 43
 			if count, ok := get_seed_slot_count(&s.game); ok {
 				s.plant_count = count
 				s.have_seed_count = true
@@ -451,7 +491,7 @@ main :: proc() {
 			}
 		}
 
-		if !typing_in_gui(edit_mode) {
+		if !typing_in_gui(s.editing >= 0) {
 			// ALT, not SPACE: space pauses Plants vs. Zombies.
 			// Game focus only. Accepting our own panel's focus as well was tried
 			// and reverted: GLFW's synthetic ALT fires precisely while the panel
@@ -463,6 +503,13 @@ main :: proc() {
 				apply_current(&s)
 			}
 			if s.have_window {
+				for key, i in SPEED_KEYS {
+					if pressed(&kw, key) && focused {
+						s.index = i
+						apply_current(&s)
+						aw.dirty = true
+					}
+				}
 				if pressed(&kw, 'A') && focused {
 					s.auto_collect = !s.auto_collect
 				}
@@ -470,6 +517,19 @@ main :: proc() {
 					if pressed(&kw, vk) {
 						s.next_collect = time.tick_add(time.tick_now(), COLLECT_INPUT_GRACE)
 						if slot, ok := vk_to_slot(vk); ok {
+							if s.zen_garden {
+								// Nine garden positions. Both toolbar layouts contain
+								// x=45 within the first button, then advance by 70.
+								scene, scene_ok := read_i32(&s.game, s.game.object + 0x91C)
+								board, board_ok := resolve_board(&s.game)
+								if focused && scene_ok && scene == 3 && board_ok && slot < 9 {
+									paused, paused_ok := read_u32(&s.game, board + 0x17C)
+									if paused_ok && (paused & 0xFF) == 0 {
+										click_board_point(&s.window, f32(45 + 70 * slot), 42)
+									}
+								}
+								continue
+							}
 							s.last_slot_ok = select_plant(&s.game, &s.window, slot)
 							s.last_slot = slot
 							if s.last_slot_ok {
@@ -478,9 +538,7 @@ main :: proc() {
 						}
 					}
 				}
-				// X picks the shovel: it sits one pitch past the last packet,
-				// so its slot index is exactly the plant count.
-				if pressed(&kw, 'X') && s.have_seed_count {
+				if pressed(&kw, 'X') && s.have_seed_count && !s.zen_garden {
 					s.next_collect = time.tick_add(time.tick_now(), COLLECT_INPUT_GRACE)
 					if select_shovel(&s.window, int(s.plant_count)) {
 						s.shovel_flash = 0.35
@@ -517,6 +575,7 @@ main :: proc() {
 			if _, ok := get_speed(&s.game); !ok {
 				detach(&s.game)
 				s.connected = false
+				s.zen_garden = false
 				s.have_window = false
 				s.have_seed_count = false
 				s.status = "lost connection, waiting..."
@@ -526,7 +585,7 @@ main :: proc() {
 		update_measurement(&s)
 
 		rl.BeginDrawing()
-		draw_ui(&s, &custom_box, &edit_mode)
+		draw_ui(&s)
 		rl.EndDrawing()
 
 		free_all(context.temp_allocator)
