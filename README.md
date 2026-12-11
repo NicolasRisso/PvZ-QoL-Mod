@@ -132,12 +132,19 @@ from `assets/Roboto.ttf` at compile time and embedded in the final executable.
 `/FORCE:MULTIPLE` is required because raylib and User32 both export a symbol named
 `CloseWindow`. See the explanatory comment in `src/main.odin`.
 
-The public GitHub Actions workflow type-checks and builds every push and pull
-request. Tagged releases also include `SHA256SUMS.txt` and a build-provenance
-attestation:
+### Local pre-commit check
+
+Enable the repository's local Git pre-commit hook to run strict Odin type/vet
+checks and a full release build verification before every commit:
 
 ```powershell
-gh attestation verify pvz-qol-mod.exe --repo NicolasRisso/PvZ-QoL-Mod
+git config core.hooksPath .githooks
+```
+
+You can also run the same verification script manually at any time:
+
+```powershell
+.\scripts\check.ps1
 ```
 
 ## Project layout
@@ -145,6 +152,8 @@ gh attestation verify pvz-qol-mod.exe --repo NicolasRisso/PvZ-QoL-Mod
 ```text
 assets/             Embedded Roboto font and its license
 docs/FINDINGS.md    Reverse-engineering and calibration notes
+.githooks/          Local Git pre-commit hook
+scripts/check.ps1   Local strict Odin check and build verification script
 src/game.odin       Process attachment and guarded memory access
 src/offsets.odin    Supported-build addresses and field offsets
 src/seedbank.odin   Window input, seed selection, and shovel logic
@@ -169,9 +178,9 @@ The mod reads/writes another process and synthesizes window input—the same beh
 used by game trainers. Some antivirus products may therefore classify it as a
 HackTool or Riskware even when the executable is built from this source.
 
-For verification, prefer GitHub's public build artifact, compare its SHA-256
-checksum, and verify the release attestation. The project never injects a DLL,
-patches the executable, modifies game files, or sends gameplay data over a network.
+For verification, you can build directly from this source or compare a release's
+SHA-256 checksum. The project never injects a DLL, patches the executable,
+modifies game files, or sends gameplay data over a network.
 
 ## Legal
 
